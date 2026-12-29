@@ -41,6 +41,9 @@ func (r *Rotator) Fetch(ctx context.Context, code string) (tfpublic.Page, time.D
 	now := time.Now()
 	first, ok := r.pick(code, proxies, now)
 	if !ok {
+		if !hasActive(proxies) {
+			return r.fetchDirect(ctx, code)
+		}
 		return tfpublic.Page{}, 0, ErrNoProxy
 	}
 	page, wait, err := r.fetch(ctx, code, first)
@@ -53,6 +56,19 @@ func (r *Rotator) Fetch(ctx context.Context, code string) (tfpublic.Page, time.D
 		return page, wait, err
 	}
 	return r.fetch(ctx, code, second)
+}
+
+func hasActive(proxies []store.Proxy) bool {
+	for _, proxy := range proxies {
+		if proxy.Active {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Rotator) fetchDirect(ctx context.Context, code string) (tfpublic.Page, time.Duration, error) {
+	return tfpublic.Fetch(ctx, direct(), code, r.ua)
 }
 
 func (r *Rotator) fetch(ctx context.Context, code string, proxy store.Proxy) (tfpublic.Page, time.Duration, error) {

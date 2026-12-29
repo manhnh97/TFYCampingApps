@@ -16,11 +16,19 @@
 *.test
 coverage.out
 
-# Logs and local Docker overrides
+# Logs, dumps, and local Docker overrides
 *.log
 logs/
+*.sql
+*.sql.gz
+exports/
 docker-compose.override.yml
 repos
+
+# Leftover Python environments
+__pycache__/
+venv/
+.venv/
 
 # Editor and local agent files
 *.swp

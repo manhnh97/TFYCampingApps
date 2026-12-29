@@ -30,7 +30,7 @@ func TestOneMessagePerFollower(t *testing.T) {
 		n.Run(ctx)
 		close(done)
 	}()
-	if !n.Enqueue(context.Background(), Job{AppCode: "abcd1234", Title: "A & B", Open: true, UserIDs: []int64{1, 2}}) {
+	if !n.Enqueue(context.Background(), Job{AppCode: "abcd1234", Title: "A & B", Status: "open", UserIDs: []int64{1, 2}}) {
 		t.Fatal("enqueue")
 	}
 	deadline := time.After(time.Second)
@@ -47,7 +47,7 @@ func TestOneMessagePerFollower(t *testing.T) {
 	if sender.got[0] != 1 || sender.got[1] != 2 || len(marked) != 2 {
 		t.Fatalf("sent %v marked %v", sender.got, marked)
 	}
-	text, button := Message(Job{AppCode: "abcd1234", Title: "A & B", Open: true})
+	text, button := Message(Job{AppCode: "abcd1234", Title: "A & B", Status: "open"})
 	if text != "The app <b>A &amp; B</b> on TestFlight <b>has available slots</b>." {
 		t.Fatal(text)
 	}

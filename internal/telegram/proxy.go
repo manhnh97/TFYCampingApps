@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"html"
 	"strings"
 
 	"tfy-camp/internal/store"
@@ -19,18 +20,22 @@ func (b *Bot) proxyList(ctx context.Context, chatID, userID int64) {
 		return
 	}
 	if len(proxies) == 0 {
-		b.reply(ctx, chatID, "No proxies saved.")
+		b.reply(ctx, chatID, "No proxies saved.\n\nReplace the list with /proxyset\nhttp:1.2.3.4:8080 | on")
 		return
 	}
-	lines := make([]string, 0, len(proxies))
+	var buf strings.Builder
+	buf.WriteString("🌐 <b>Proxies</b> · " + itoa(len(proxies)) + "\n")
 	for _, proxy := range proxies {
 		health := "dead"
 		if proxy.Alive(ctx) {
 			health = "alive"
 		}
-		lines = append(lines, proxy.Line()+" | "+health)
+		buf.WriteString("\n<code>")
+		buf.WriteString(html.EscapeString(proxy.Line()))
+		buf.WriteString("</code> · ")
+		buf.WriteString(health)
 	}
-	b.reply(ctx, chatID, strings.Join(lines, "\n"))
+	b.reply(ctx, chatID, buf.String())
 }
 
 func (b *Bot) proxySet(ctx context.Context, chatID, userID int64, text string) {
@@ -40,7 +45,7 @@ func (b *Bot) proxySet(ctx context.Context, chatID, userID int64, text string) {
 	}
 	lines := proxyLines(text)
 	if len(lines) == 0 {
-		b.reply(ctx, chatID, "Send the full list, one proxy on each line:\nhttp:1.2.3.4:8080 | on\nsocks5:10.0.0.8:1080:user:pass | off")
+		b.reply(ctx, chatID, "Send the full list, one proxy on each line:\n<code>http:1.2.3.4:8080 | on</code>\n<code>socks5:10.0.0.8:1080:user:pass | off</code>")
 		return
 	}
 	proxies := make([]store.Proxy, 0, len(lines))

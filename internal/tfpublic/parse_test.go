@@ -8,11 +8,12 @@ func TestParseKnownPhrases(t *testing.T) {
 		status string
 	}{
 		{"This beta is full.", "full"},
-		{"This beta isn't accepting any new testers right now.", "full"},
+		{"This beta isn't accepting any new testers right now.", "closed"},
 		{"This beta is currently full.", "full"},
 		{"This beta is accepting new testers.", "open"},
 		{"This beta is accepting new testers right now.", "open"},
 		{"To join the Demo Beta, open the link on your iPhone, iPad, or Mac after you install TestFlight.", "open"},
+		{"To join the GitHub beta, open the link on your iPhone, iPad, or Mac after you install TestFlight.", "open"},
 		{"このベータ版は満員です。", "full"},
 		{"Ce programme bêta est complet.", "full"},
 	}
@@ -25,6 +26,17 @@ func TestParseKnownPhrases(t *testing.T) {
 		if got.Status != tc.status || got.Title != "Demo" {
 			t.Fatalf("%q: got %+v", tc.span, got)
 		}
+	}
+}
+
+func TestParseOpenJoinWithAppName(t *testing.T) {
+	page := []byte(`<html><title>GitHub - TestFlight - Apple</title><div class="beta-status"><span>To join the GitHub beta, open the link on your iPhone, iPad, or Mac after you install TestFlight.</span></div></html>`)
+	got, err := Parse(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "open" || got.Title != "GitHub" {
+		t.Fatalf("%+v", got)
 	}
 }
 

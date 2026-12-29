@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -12,8 +13,9 @@ import (
 )
 
 const (
-	minGap   = 2 * time.Second
-	maxCycle = 30 * time.Minute
+	minGap      = 2 * time.Second
+	maxCycle    = 30 * time.Minute
+	closedEvery = time.Hour
 )
 
 type Fetcher interface {
@@ -156,16 +158,20 @@ func (p *Poller) soonest(apps []store.Watched, now time.Time) time.Duration {
 
 func (p *Poller) one(ctx context.Context, app store.Watched, again time.Time) {
 	page, retry, err := p.fetch.Fetch(ctx, app.Code)
-	if err != nil {
+	if err != nil && !errors.Is(err, tfpublic.ErrGone) {
 		if ctx.Err() == nil {
 			p.postpone(app.Code, retry)
 			p.log.Info("fetch failed", "app_code", app.Code, "err", err.Error())
 		}
 		return
 	}
-	p.schedule(app.Code, again)
-	if page.Status != "open" && page.Status != "full" {
+	p.schedule(app.Code, nextCheckAt(page.Status, again, time.Now()))
+	if page.Status != "open" && page.Status != "full" && page.Status != "closed" && page.Status != "gone" {
 		p.log.Info("ignored status", "app_code", app.Code)
+		return
+	}
+	if page.Status == "gone" {
+		p.removeGone(ctx, app, page.Title)
 		return
 	}
 	changed, err := p.store.ConfirmStatus(ctx, app.Code, page.Title, page.Status)
@@ -176,22 +182,67 @@ func (p *Poller) one(ctx context.Context, app store.Watched, again time.Time) {
 	if !changed {
 		return
 	}
+	p.notifyFollowers(ctx, app.Code, page)
+}
+
+func (p *Poller) removeGone(ctx context.Context, app store.Watched, title string) {
+	if app.Status == "gone" {
+		if err := p.store.RemoveApp(ctx, app.Code); err != nil {
+			p.log.Error("remove gone", "app_code", app.Code, "err", err.Error())
+		}
+		return
+	}
 	ids, err := p.store.Followers(ctx, app.Code)
 	if err != nil {
 		p.log.Error("followers", "app_code", app.Code, "err", err.Error())
 		return
+	}
+	if err := p.store.RemoveApp(ctx, app.Code); err != nil {
+		p.log.Error("remove gone", "app_code", app.Code, "err", err.Error())
+		return
+	}
+	p.log.Info("removed gone link", "app_code", app.Code)
+	if title == "" {
+		title = app.Title
 	}
 	if len(ids) == 0 {
 		return
 	}
 	if !p.notify.Enqueue(ctx, notify.Job{
 		AppCode: app.Code,
-		Title:   page.Title,
-		Open:    page.Status == "open",
+		Title:   title,
+		Status:  "gone",
 		UserIDs: ids,
 	}) {
 		p.log.Info("notify saturated", "app_code", app.Code)
 	}
+}
+
+func (p *Poller) notifyFollowers(ctx context.Context, code string, page tfpublic.Page) {
+	ids, err := p.store.Followers(ctx, code)
+	if err != nil {
+		p.log.Error("followers", "app_code", code, "err", err.Error())
+		return
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if !p.notify.Enqueue(ctx, notify.Job{
+		AppCode: code,
+		Title:   page.Title,
+		Status:  page.Status,
+		UserIDs: ids,
+	}) {
+		p.log.Info("notify saturated", "app_code", code)
+	}
+}
+
+// nextCheckAt keeps a closed beta on a long interval. Open and full stay on the normal cycle.
+func nextCheckAt(status string, again, now time.Time) time.Time {
+	if status == "closed" && now.Add(closedEvery).After(again) {
+		return now.Add(closedEvery)
+	}
+	return again
 }
 
 func (p *Poller) schedule(code string, when time.Time) {

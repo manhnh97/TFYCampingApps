@@ -6,11 +6,11 @@ import (
 )
 
 func TestEffectiveLimit(t *testing.T) {
-	if effectiveLimit("free", 10) != 1 {
-		t.Fatal("free tier is capped at 1")
+	if effectiveLimit("free", 10) != 3 || effectiveLimit("free", 0) != 3 {
+		t.Fatal("free tier defaults to 3")
 	}
-	if effectiveLimit("premium", 10) != 10 {
-		t.Fatal("premium uses max_apps")
+	if effectiveLimit("vip", 10) != 10 {
+		t.Fatal("vip uses max_apps")
 	}
 	if effectiveLimit("vip", 0) != 1 {
 		t.Fatal("a non-positive limit becomes 1")

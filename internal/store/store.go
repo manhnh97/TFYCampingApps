@@ -64,9 +64,9 @@ func (s *Store) Close() { s.pool.Close() }
 
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-// Follow inserts one public-link subscription. tf_auto_join stays false and apple_id_id stays null.
+// Follow inserts one public-link subscription.
 func (s *Store) Follow(ctx context.Context, tgUserID int64, code, title, status string) error {
-	if status != "open" && status != "full" {
+	if status != "open" && status != "full" && status != "closed" {
 		status = "full"
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -134,8 +134,8 @@ func (s *Store) Follow(ctx context.Context, tgUserID int64, code, title, status 
 		return ErrLimit
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO user_subscriptions (approved_id, tf_id, tf_auto_join, apple_id_id)
-		VALUES ($1, $2, false, NULL)`, userID, appID); err != nil {
+		INSERT INTO user_subscriptions (approved_id, tf_id)
+		VALUES ($1, $2)`, userID, appID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -161,6 +161,24 @@ func (s *Store) Unfollow(ctx context.Context, tgUserID int64, code string) error
 		DELETE FROM testflightapps a
 		WHERE a.app_code = $1
 		  AND NOT EXISTS (SELECT 1 FROM user_subscriptions s WHERE s.tf_id = a.id)`, code); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// RemoveApp deletes one public app and every follow pointing at it.
+func (s *Store) RemoveApp(ctx context.Context, code string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM user_subscriptions
+		WHERE tf_id IN (SELECT id FROM testflightapps WHERE app_code = $1)`, code); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM testflightapps WHERE app_code = $1`, code); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -221,7 +239,7 @@ func (s *Store) ListWatched(ctx context.Context, limit int) ([]Watched, error) {
 func (s *Store) ConfirmStatus(ctx context.Context, code, title, status string) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE testflightapps
-		SET title = $2, status = $3, last_checked_at = NOW()
+		SET title = CASE WHEN $2 <> '' THEN $2 ELSE title END, status = $3, last_checked_at = NOW()
 		WHERE app_code = $1 AND status IS DISTINCT FROM $3`, code, title, status)
 	if err != nil {
 		return false, err
@@ -270,6 +288,35 @@ func (s *Store) MarkNotified(ctx context.Context, code string, tgUserID int64, a
 	return err
 }
 
+type Approved struct {
+	TgUserID int64
+	Tier     string
+	MaxApps  int
+	Expire   *time.Time
+	Follows  int
+}
+
+func (s *Store) ListApproved(ctx context.Context) ([]Approved, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT u.tg_user_id, u.user_tier, u.max_apps, u.user_expire,
+		       (SELECT count(*) FROM user_subscriptions s WHERE s.approved_id = u.id)
+		FROM approved_users u
+		ORDER BY u.tg_user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Approved
+	for rows.Next() {
+		var u Approved
+		if err := rows.Scan(&u.TgUserID, &u.Tier, &u.MaxApps, &u.Expire, &u.Follows); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) User(ctx context.Context, tgUserID int64) (User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx, `
@@ -283,7 +330,7 @@ func (s *Store) User(ctx context.Context, tgUserID int64) (User, error) {
 }
 
 func (s *Store) Approve(ctx context.Context, tgUserID, adminID int64, tier string, maxApps int, expire *time.Time) error {
-	if tier != "free" && tier != "premium" && tier != "vip" {
+	if tier != "free" && tier != "vip" {
 		return errors.New("invalid tier")
 	}
 	_, err := s.pool.Exec(ctx, `

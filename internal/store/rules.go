@@ -3,12 +3,9 @@ package store
 import "time"
 
 func effectiveLimit(tier string, maxApps int) int {
-	if tier == "free" || tier == "" {
-		if maxApps < 1 {
-			return 1
-		}
-		if maxApps > 1 {
-			return 1
+	if tier != "vip" {
+		if maxApps < 1 || maxApps > 3 {
+			return 3
 		}
 		return maxApps
 	}

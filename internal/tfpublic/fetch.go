@@ -16,6 +16,10 @@ const MaxPage = 2 << 20
 
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9]{8}$`)
 
+// ErrGone means Apple answered that this public beta no longer exists.
+// A timeout or a 5xx response is not gone.
+var ErrGone = errors.New("beta is gone")
+
 // ValidCode reports whether code can be a public TestFlight join code.
 func ValidCode(code string) bool {
 	return codePattern.MatchString(code)
@@ -54,6 +58,9 @@ func Fetch(ctx context.Context, client *http.Client, code, userAgent string) (Pa
 		return Page{}, 0, errors.New("request failed or timed out")
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone {
+		return Page{Status: "gone"}, 0, ErrGone
+	}
 	if res.StatusCode != http.StatusOK {
 		return Page{}, RetryDelay(res.Header.Get("Retry-After"), time.Now()), fmt.Errorf("HTTP %d", res.StatusCode)
 	}

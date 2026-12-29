@@ -14,7 +14,7 @@ type Sender interface {
 type Job struct {
 	AppCode string
 	Title   string
-	Open    bool
+	Status  string
 	UserIDs []int64
 }
 
@@ -93,9 +93,15 @@ func Message(job Job) (string, string) {
 	if title == "" {
 		title = html.EscapeString(job.AppCode)
 	}
-	if job.Open {
+	switch job.Status {
+	case "open":
 		return "The app <b>" + title + "</b> on TestFlight <b>has available slots</b>.",
 			"https://testflight.apple.com/join/" + job.AppCode
+	case "gone":
+		return "The public beta for <b>" + title + "</b> <b>is gone</b>. The link no longer exists.", ""
+	case "closed":
+		return "The beta for <b>" + title + "</b> <b>is not accepting new testers</b>.", ""
+	default:
+		return "The beta program for <b>" + title + "</b> on TestFlight <b>is currently full</b>.", ""
 	}
-	return "The beta program for <b>" + title + "</b> on TestFlight <b>is currently full</b>.", ""
 }
