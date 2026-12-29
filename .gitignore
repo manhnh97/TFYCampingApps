@@ -1,0 +1,23 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+.envrc
+
+# Telegram session files. Never commit these.
+*.session
+*.session-journal
+
+# Go build output
+/tfybot
+/bin/
+/dist/
+*.exe
+*.test
+coverage.out
+
+# Logs and local Docker overrides
+*.log
+logs/
+docker-compose.override.yml
+repos
