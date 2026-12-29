@@ -13,19 +13,10 @@ import (
 	"tfy-camp/internal/config"
 	"tfy-camp/internal/notify"
 	"tfy-camp/internal/poller"
+	"tfy-camp/internal/proxyrotate"
 	"tfy-camp/internal/store"
 	"tfy-camp/internal/telegram"
-	"tfy-camp/internal/tfpublic"
 )
-
-type appleFetch struct {
-	client *http.Client
-	ua     string
-}
-
-func (a appleFetch) Fetch(ctx context.Context, code string) (tfpublic.Page, time.Duration, error) {
-	return tfpublic.Fetch(ctx, a.client, code, a.ua)
-}
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -48,9 +39,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	apple := tfpublic.Client()
-	defer apple.CloseIdleConnections()
-	fetch := appleFetch{client: apple, ua: cfg.UserAgent}
+	fetch := proxyrotate.New(st, cfg.UserAgent)
+	defer fetch.Close()
 	bot, err := telegram.New(cfg, st, fetch, log)
 	if err != nil {
 		log.Error("telegram", "err", err.Error())

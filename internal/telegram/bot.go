@@ -69,7 +69,7 @@ func (b *Bot) handle(ctx context.Context, u Update) {
 	case "start":
 		b.reply(hctx, chatID, "Send /follow and a public TestFlight link. The bot notifies you when the page changes. It does not join the beta.")
 	case "help":
-		b.reply(hctx, chatID, "/follow &lt;code or link&gt;\n/unfollow &lt;code&gt;\n/listapps\n/check &lt;code&gt;\n/id\n/proxylist")
+		b.reply(hctx, chatID, "/follow &lt;code or link&gt;\n/unfollow &lt;code or link&gt;\n/listapps\n/check &lt;code or link&gt;\n/id\n/proxylist")
 	case "id":
 		b.reply(hctx, chatID, fmt.Sprintf("Your Telegram id is %d.", userID))
 	case "follow":
@@ -139,7 +139,7 @@ func (b *Bot) follow(ctx context.Context, chatID, userID int64, fields []string)
 
 func (b *Bot) unfollow(ctx context.Context, chatID, userID int64, fields []string) {
 	if len(fields) < 2 {
-		b.reply(ctx, chatID, "Usage: /unfollow &lt;code&gt;")
+		b.reply(ctx, chatID, "Usage: /unfollow &lt;code or link&gt;")
 		return
 	}
 	code := codeFrom(fields[1])
@@ -181,7 +181,7 @@ func (b *Bot) list(ctx context.Context, chatID, userID int64) {
 
 func (b *Bot) check(ctx context.Context, chatID, userID int64, fields []string) {
 	if len(fields) < 2 {
-		b.reply(ctx, chatID, "Usage: /check &lt;code&gt;")
+		b.reply(ctx, chatID, "Usage: /check &lt;code or https://testflight.apple.com/join/CODE&gt;")
 		return
 	}
 	code := codeFrom(fields[1])

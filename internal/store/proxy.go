@@ -25,15 +25,11 @@ type Proxy struct {
 }
 
 func (p Proxy) Line() string {
-	auth := ""
-	if p.Username != "" || p.Password != "" {
-		auth = ":" + p.Username + ":" + p.Password
-	}
 	state := "off"
 	if p.Active {
 		state = "on"
 	}
-	return fmt.Sprintf("%s | %s:%s:%d%s | %s", p.ID, p.Protocol, p.Host, p.Port, auth, state)
+	return fmt.Sprintf("%s | %s:%s:%d | %s", p.ID, p.Protocol, p.Host, p.Port, state)
 }
 
 func (p Proxy) URL() (*url.URL, error) {

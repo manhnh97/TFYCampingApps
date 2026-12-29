@@ -19,15 +19,16 @@ A Go bot that watches public TestFlight pages and sends one Telegram message to 
 | `internal/telegram` | Handles commands. |
 | `internal/tfpublic` | Fetches one public page. An unknown status is an error, not an open slot. |
 | `internal/store` | Saves follows in PostgreSQL. |
-| `internal/poller` | Checks each followed code once per cycle. |
+| `internal/poller` | Checks followed codes. More codes wait longer, and more proxies shorten the wait. |
+| `internal/proxyrotate` | Uses the next proxy for each code. It does not fetch directly. |
 | `internal/notify` | Sends one message per follower. |
 
 ## Commands
 
 - `/follow <code or https://testflight.apple.com/join/CODE>`
-- `/unfollow <code>`
+- `/unfollow <code or https://testflight.apple.com/join/CODE>`
 - `/listapps`
-- `/check <code>`
+- `/check <code or https://testflight.apple.com/join/CODE>`
 - `/id`
 - `/adduser <telegram id> <free|premium|vip> [max apps]` is admin only
 
@@ -36,16 +37,16 @@ A free user can follow one app. The bot only follows a user who is already in `a
 ## Run locally
 
 ```bash
-cp .env.example .env
-go test ./...
-go run ./cmd/tfybot
+./tfy setup
+./tfy run
 ```
 
-Set `BOT_TOKEN`, `ADMIN_USER_ID`, `DB_USER`, and `DB_PASS` in `.env`. The database must already contain the existing tables. This repository does not create or change them.
+`./tfy setup` creates `.env` from `.env.example` when it is missing. Set `BOT_TOKEN`, `ADMIN_USER_ID`, and `DB_PASS` in that file. `./tfy run` starts the bot. `./tfy test` runs the tests. The database must already contain the existing tables. This repository does not create or change them.
 
 ## Run with Docker
 
 ```bash
+./tfy setup
 docker compose up --build
 ```
 
@@ -62,7 +63,7 @@ Compose starts PostgreSQL 16 and builds `Dockerfile.tfybot`. `docker/init-db.sh`
 | `DB_NAME` | no | Default `testflighty_db`. |
 | `BOT_TOKEN` | yes | Token from @BotFather. |
 | `ADMIN_USER_ID` | yes | Your Telegram user id. |
-| `CHECK_EVERY` | no | How often to check. `30s` to `24h`. Default `60s`. |
+| `CHECK_EVERY` | no | Gap between requests. `30s` to `24h`. Default `60s`. The full cycle grows with the code count and shrinks with the number of proxies that are on. |
 | `WORKERS` | no | Pages fetched at once. `1` to `8`. Default `4`. |
 | `USER_AGENT` | no | Replaces the default iPhone Safari user-agent. |
 | `HEALTH_ADDR` | no | Enables `/healthz`, for example `127.0.0.1:8080`. |
@@ -74,12 +75,12 @@ An admin uses two commands. `/proxylist` shows every proxy, whether it is `on` o
 
 ```text
 /proxylist
-http:1.2.3.4:8080 | on | alive
-socks5:10.0.0.8:1080:user:pass | off | dead
+3 | http:1.2.3.4:8080 | on | alive
+4 | socks5:10.0.0.8:1080 | off | dead
 
 /proxyset
 http:1.2.3.4:8080 | on
 socks5:10.0.0.8:1080:user:pass | off
 ```
 
-`alive` means the proxy reached Apple. `dead` means it did not answer within 5 seconds. `on` and `off` are still your choice. Leave a proxy out to delete it. A line without `|` is saved as `on`. The bot checks every line before replacing the list. It adds a `protocol` column to the existing `proxies` table on startup and does not drop or rebuild that table.
+`/proxylist` shows the address, `on` or `off`, and `alive` or `dead`. It does not show a proxy username or password. `alive` means the proxy reached Apple. `dead` means it did not answer within 5 seconds. `on` and `off` are still your choice. Leave a proxy out of `/proxyset` to delete it. A line without `|` is saved as `on`. The bot checks every line before replacing the list. Each code moves to another proxy on its next check. If no proxy is available, the bot skips that check instead of calling Apple directly. It adds a `protocol` column to the existing `proxies` table on startup and does not drop or rebuild that table.

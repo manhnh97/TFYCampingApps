@@ -11,26 +11,34 @@ import (
 	"tfy-camp/internal/tfpublic"
 )
 
+const (
+	minGap   = 2 * time.Second
+	maxCycle = 30 * time.Minute
+)
+
 type Fetcher interface {
 	Fetch(ctx context.Context, code string) (tfpublic.Page, time.Duration, error)
 }
 
 type Poller struct {
-	store    *store.Store
-	fetch    Fetcher
-	notify   *notify.Notifier
-	interval time.Duration
-	workers  int
-	limit    int
-	log      *slog.Logger
-	mu       sync.Mutex
-	until    map[string]time.Time
-	wait     map[string]time.Duration
+	store   *store.Store
+	fetch   Fetcher
+	notify  *notify.Notifier
+	gap     time.Duration
+	workers int
+	limit   int
+	log     *slog.Logger
+	mu      sync.Mutex
+	next    map[string]time.Time
+	wait    map[string]time.Duration
 }
 
-func New(st *store.Store, fetch Fetcher, n *notify.Notifier, interval time.Duration, workers, limit int, log *slog.Logger) *Poller {
+func New(st *store.Store, fetch Fetcher, n *notify.Notifier, gap time.Duration, workers, limit int, log *slog.Logger) *Poller {
 	if log == nil {
 		log = slog.Default()
+	}
+	if gap < minGap {
+		gap = minGap
 	}
 	if workers < 1 {
 		workers = 1
@@ -43,33 +51,52 @@ func New(st *store.Store, fetch Fetcher, n *notify.Notifier, interval time.Durat
 	}
 	return &Poller{
 		store: st, fetch: fetch, notify: n,
-		interval: interval, workers: workers, limit: limit, log: log,
-		until: map[string]time.Time{},
-		wait:  map[string]time.Duration{},
+		gap: gap, workers: workers, limit: limit, log: log,
+		next: map[string]time.Time{},
+		wait: map[string]time.Duration{},
 	}
 }
 
 func (p *Poller) Run(ctx context.Context) {
-	p.tick(ctx)
-	timer := time.NewTimer(p.interval)
+	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			p.tick(ctx)
-			timer.Reset(p.interval)
+			timer.Reset(p.tick(ctx))
 		}
 	}
 }
 
-func (p *Poller) tick(ctx context.Context) {
+func (p *Poller) tick(ctx context.Context) time.Duration {
 	apps, err := p.store.ListWatched(ctx, p.limit)
 	if err != nil {
 		p.log.Error("list watched", "err", err.Error())
-		return
+		return p.gap
 	}
+	now := time.Now()
+	due := make([]store.Watched, 0, len(apps))
+	for _, app := range apps {
+		if !p.nextCheck(app.Code, now).After(now) {
+			due = append(due, app)
+		}
+	}
+	if len(due) == 0 {
+		return p.soonest(apps, now)
+	}
+	proxies, err := p.store.ListProxies(ctx)
+	if err != nil {
+		p.log.Error("list proxies", "err", err.Error())
+		return p.gap
+	}
+	cycle := Cycle(len(apps), activeProxies(proxies), p.gap)
+	p.run(ctx, due, now.Add(cycle))
+	return p.soonest(apps, time.Now())
+}
+
+func (p *Poller) run(ctx context.Context, due []store.Watched, again time.Time) {
 	jobs := make(chan store.Watched)
 	var wg sync.WaitGroup
 	for i := 0; i < p.workers; i++ {
@@ -77,7 +104,7 @@ func (p *Poller) tick(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			for app := range jobs {
-				p.one(ctx, app)
+				p.one(ctx, app, again)
 			}
 		}()
 	}
@@ -85,14 +112,7 @@ func (p *Poller) tick(ctx context.Context) {
 		close(jobs)
 		wg.Wait()
 	}()
-	now := time.Now()
-	for _, app := range apps {
-		if ctx.Err() != nil {
-			return
-		}
-		if p.backingOff(app.Code, now) {
-			continue
-		}
+	for _, app := range due {
 		select {
 		case <-ctx.Done():
 			return
@@ -101,13 +121,40 @@ func (p *Poller) tick(ctx context.Context) {
 	}
 }
 
-func (p *Poller) backingOff(code string, now time.Time) bool {
+func (p *Poller) nextCheck(code string, now time.Time) time.Time {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.until[code].After(now)
+	return p.next[code]
 }
 
-func (p *Poller) one(ctx context.Context, app store.Watched) {
+func (p *Poller) soonest(apps []store.Watched, now time.Time) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	seen := map[string]bool{}
+	wait := maxCycle
+	for _, app := range apps {
+		seen[app.Code] = true
+		if next := p.next[app.Code]; next.After(now) {
+			if d := next.Sub(now); d < wait {
+				wait = d
+			}
+		} else {
+			return p.gap
+		}
+	}
+	for code := range p.next {
+		if !seen[code] {
+			delete(p.next, code)
+			delete(p.wait, code)
+		}
+	}
+	if wait < p.gap {
+		return p.gap
+	}
+	return wait
+}
+
+func (p *Poller) one(ctx context.Context, app store.Watched, again time.Time) {
 	page, retry, err := p.fetch.Fetch(ctx, app.Code)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -116,7 +163,7 @@ func (p *Poller) one(ctx context.Context, app store.Watched) {
 		}
 		return
 	}
-	p.clearBackoff(app.Code)
+	p.schedule(app.Code, again)
 	if page.Status != "open" && page.Status != "full" {
 		p.log.Info("ignored status", "app_code", app.Code)
 		return
@@ -147,19 +194,19 @@ func (p *Poller) one(ctx context.Context, app store.Watched) {
 	}
 }
 
-func (p *Poller) clearBackoff(code string) {
+func (p *Poller) schedule(code string, when time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.until, code)
 	delete(p.wait, code)
+	p.next[code] = when
 }
 
 func (p *Poller) postpone(code string, retry time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	wait := p.wait[code]
-	if wait < p.interval {
-		wait = p.interval
+	if wait < p.gap {
+		wait = p.gap
 	}
 	wait *= 2
 	if wait > time.Hour {
@@ -169,5 +216,38 @@ func (p *Poller) postpone(code string, retry time.Duration) {
 		wait = retry
 	}
 	p.wait[code] = wait
-	p.until[code] = time.Now().Add(wait)
+	p.next[code] = time.Now().Add(wait)
+}
+
+func activeProxies(proxies []store.Proxy) int {
+	n := 0
+	for _, proxy := range proxies {
+		if proxy.Active {
+			n++
+		}
+	}
+	if n == 0 {
+		return 1
+	}
+	return n
+}
+
+func Cycle(codes, proxies int, gap time.Duration) time.Duration {
+	if codes < 1 {
+		codes = 1
+	}
+	if proxies < 1 {
+		proxies = 1
+	}
+	if gap < minGap {
+		gap = minGap
+	}
+	cycle := time.Duration(codes) * gap / time.Duration(proxies)
+	if cycle < gap {
+		return gap
+	}
+	if cycle > maxCycle {
+		return maxCycle
+	}
+	return cycle
 }

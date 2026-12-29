@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "${1:-}" in
+setup)
+	if [ ! -f .env ]; then
+		cp .env.example .env
+		echo "Created .env. Set BOT_TOKEN, ADMIN_USER_ID, and DB_PASS, then run ./tfy run"
+	else
+		echo ".env already exists"
+	fi
+	;;
+run)
+	[ -f .env ] || "$0" setup
+	exec go run ./cmd/tfybot
+	;;
+test)
+	exec go test ./...
+	;;
+*)
+	echo "Usage: ./tfy setup | ./tfy run | ./tfy test"
+	exit 1
+	;;
+esac

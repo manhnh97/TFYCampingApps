@@ -21,3 +21,11 @@ coverage.out
 logs/
 docker-compose.override.yml
 repos
+
+# Editor and local agent files
+*.swp
+*~
+.idea/
+.vscode/
+.openhands/
+.agent_tmp/
