@@ -1,5 +1,7 @@
 package main
 
+// TFY Camp is a Go program.
+
 import (
 	"context"
 	"log/slog"
