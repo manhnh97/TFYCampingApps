@@ -20,9 +20,33 @@ var codePattern = regexp.MustCompile(`^[A-Za-z0-9]{8}$`)
 // A timeout or a 5xx response is not gone.
 var ErrGone = errors.New("beta is gone")
 
+// joinURL adds a unique nocache value so each check is a fresh request.
+// The value is the last 8 digits of the current time in milliseconds.
+func joinURL(code string, now time.Time) string {
+	unique := now.UnixMilli() % 100_000_000
+	return "https://testflight.apple.com/join/" + code + "?nocache=" + strconv.FormatInt(unique, 10)
+}
+
 // ValidCode reports whether code can be a public TestFlight join code.
 func ValidCode(code string) bool {
 	return codePattern.MatchString(code)
+}
+
+// CacheMaxAge reads max-age from a Cache-Control header. A missing or unusable
+// value returns 0, so the caller keeps its own schedule.
+func CacheMaxAge(value string) time.Duration {
+	for _, part := range strings.Split(value, ",") {
+		part = strings.TrimSpace(part)
+		if len(part) < 8 || !strings.EqualFold(part[:8], "max-age=") {
+			continue
+		}
+		n, err := strconv.ParseUint(strings.TrimSpace(part[8:]), 10, 32)
+		if err != nil {
+			return 0
+		}
+		return time.Duration(n) * time.Second
+	}
+	return 0
 }
 
 func RetryDelay(value string, now time.Time) time.Duration {
@@ -46,7 +70,7 @@ func Fetch(ctx context.Context, client *http.Client, code, userAgent string) (Pa
 	if strings.ContainsAny(userAgent, "\r\n") || userAgent == "" {
 		return Page{}, 0, errors.New("invalid user agent")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://testflight.apple.com/join/"+code, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinURL(code, time.Now()), nil)
 	if err != nil {
 		return Page{}, 0, err
 	}

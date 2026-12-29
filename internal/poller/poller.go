@@ -60,45 +60,6 @@ func New(st *store.Store, fetch Fetcher, n *notify.Notifier, gap time.Duration, 
 }
 
 func (p *Poller) Run(ctx context.Context) {
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			timer.Reset(p.tick(ctx))
-		}
-	}
-}
-
-func (p *Poller) tick(ctx context.Context) time.Duration {
-	apps, err := p.store.ListWatched(ctx, p.limit)
-	if err != nil {
-		p.log.Error("list watched", "err", err.Error())
-		return p.gap
-	}
-	now := time.Now()
-	due := make([]store.Watched, 0, len(apps))
-	for _, app := range apps {
-		if !p.nextCheck(app.Code, now).After(now) {
-			due = append(due, app)
-		}
-	}
-	if len(due) == 0 {
-		return p.soonest(apps, now)
-	}
-	proxies, err := p.store.ListProxies(ctx)
-	if err != nil {
-		p.log.Error("list proxies", "err", err.Error())
-		return p.gap
-	}
-	cycle := Cycle(len(apps), activeProxies(proxies), p.gap)
-	p.run(ctx, due, now.Add(cycle))
-	return p.soonest(apps, time.Now())
-}
-
-func (p *Poller) run(ctx context.Context, due []store.Watched, again time.Time) {
 	jobs := make(chan store.Watched)
 	var wg sync.WaitGroup
 	for i := 0; i < p.workers; i++ {
@@ -106,7 +67,7 @@ func (p *Poller) run(ctx context.Context, due []store.Watched, again time.Time) 
 		go func() {
 			defer wg.Done()
 			for app := range jobs {
-				p.one(ctx, app, again)
+				p.one(ctx, app)
 			}
 		}()
 	}
@@ -114,13 +75,47 @@ func (p *Poller) run(ctx context.Context, due []store.Watched, again time.Time) 
 		close(jobs)
 		wg.Wait()
 	}()
-	for _, app := range due {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
 		select {
 		case <-ctx.Done():
 			return
-		case jobs <- app:
+		case <-timer.C:
+			app, wait, ok := p.nextDue(ctx)
+			if !ok {
+				timer.Reset(wait)
+				continue
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case jobs <- app:
+				timer.Reset(p.gap)
+			}
 		}
 	}
+}
+
+func (p *Poller) nextDue(ctx context.Context) (store.Watched, time.Duration, bool) {
+	apps, err := p.store.ListWatched(ctx, p.limit)
+	if err != nil {
+		p.log.Error("list watched", "err", err.Error())
+		return store.Watched{}, p.gap, false
+	}
+	now := time.Now()
+	var due *store.Watched
+	for i := range apps {
+		if p.nextCheck(apps[i].Code, now).After(now) {
+			continue
+		}
+		due = &apps[i]
+		break
+	}
+	if due == nil {
+		return store.Watched{}, p.soonest(apps, now), false
+	}
+	return *due, 0, true
 }
 
 func (p *Poller) nextCheck(code string, now time.Time) time.Time {
@@ -156,16 +151,16 @@ func (p *Poller) soonest(apps []store.Watched, now time.Time) time.Duration {
 	return wait
 }
 
-func (p *Poller) one(ctx context.Context, app store.Watched, again time.Time) {
-	page, retry, err := p.fetch.Fetch(ctx, app.Code)
+func (p *Poller) one(ctx context.Context, app store.Watched) {
+	page, wait, err := p.fetch.Fetch(ctx, app.Code)
 	if err != nil && !errors.Is(err, tfpublic.ErrGone) {
 		if ctx.Err() == nil {
-			p.postpone(app.Code, retry)
+			p.postpone(app.Code, wait)
 			p.log.Info("fetch failed", "app_code", app.Code, "err", err.Error())
 		}
 		return
 	}
-	p.schedule(app.Code, nextCheckAt(page.Status, again, time.Now()))
+	p.schedule(app.Code, nextCheckAt(page.Status, time.Now()))
 	if page.Status != "open" && page.Status != "full" && page.Status != "closed" && page.Status != "gone" {
 		p.log.Info("ignored status", "app_code", app.Code)
 		return
@@ -237,12 +232,13 @@ func (p *Poller) notifyFollowers(ctx context.Context, code string, page tfpublic
 	}
 }
 
-// nextCheckAt keeps a closed beta on a long interval. Open and full stay on the normal cycle.
-func nextCheckAt(status string, again, now time.Time) time.Time {
-	if status == "closed" && now.Add(closedEvery).After(again) {
+// nextCheckAt keeps a closed beta on a long interval. Open and full links are
+// ready for the next free worker because each request uses a fresh nocache URL.
+func nextCheckAt(status string, now time.Time) time.Time {
+	if status == "closed" {
 		return now.Add(closedEvery)
 	}
-	return again
+	return now
 }
 
 func (p *Poller) schedule(code string, when time.Time) {
